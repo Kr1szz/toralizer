@@ -31,8 +31,8 @@ check "curl leaves through Tor"      '"IsTor":true' scripts/toralize curl -sm 12
 check "python3 leaves through Tor"   '"IsTor":true' scripts/toralize python3 -c "$fetch" "$api"
 check "git reads a repository"       'HEAD$' \
     scripts/toralize git ls-remote https://github.com/Kr1szz/toralizer HEAD
-check "curl opens a .onion address"  '^200$' \
-    scripts/toralize curl -sm 120 -o /dev/null -w '%{http_code}\n' "$onion"
+# Not curl: it refuses .onion names itself (RFC 7686).
+check "python3 opens a .onion page"  'Tor Project' scripts/toralize python3 -c "$fetch" "$onion"
 
 if TORALIZE_PORT=1 scripts/toralize curl -sm 60 -o /dev/null "$api"; then
     echo "FAIL  connected although the proxy was unreachable"

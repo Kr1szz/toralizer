@@ -1,28 +1,42 @@
 # toralize
 
-Run an ordinary Linux program with its TCP connections sent through Tor, without
-changing the program:
+[![tests](https://github.com/Kr1szz/toralizer/actions/workflows/test.yml/badge.svg)](https://github.com/Kr1szz/toralizer/actions/workflows/test.yml)
 
-```sh
-toralize curl https://check.torproject.org/api/ip
+**Run an ordinary Linux program through Tor without changing the program.** If the
+connection cannot go through the proxy, it fails; it is never made directly.
+
+```console
+$ curl https://check.torproject.org/api/ip
+{"IsTor":false,"IP":"<your address>"}
+
+$ toralize curl https://check.torproject.org/api/ip
+{"IsTor":true,"IP":"<a Tor exit>"}
 ```
 
-It is an `LD_PRELOAD` library plus a small wrapper script, in the same family as
+It is an `LD_PRELOAD` library in C plus a small wrapper script, in the same family as
 torsocks. I wrote it to learn how library interposition, sockets and SOCKS5 fit
 together. **If your safety depends on Tor, use Tor Browser, torsocks or oniux.**
 
-Status: tested against a mock SOCKS5 server (below), **not yet against a real Tor
-daemon**. Linux with glibc only; built and tested on x86-64.
+```mermaid
+flowchart LR
+    app["Your program"] -->|"connect(), getaddrinfo()"| lib["libtoralize.so"]
+    lib -->|"SOCKS5, host name included"| tor["Tor on 127.0.0.1:9050"]
+    tor --> net["Destination"]
+    lib -.->|"UDP, DNS, io_uring"| no["Refused"]
+```
+
+[Use](#build-and-use) · [How it works](#how-it-works) · [Limits](#limits) · [Test results](#tests)
 
 ## Build and use
 
-Needs a C compiler and make, and a SOCKS5 proxy such as Tor to talk to.
+Linux with glibc only. Needs a C compiler, make, and a SOCKS5 proxy such as Tor to
+talk to.
 
 ```sh
 make
 ./scripts/toralize curl http://example.com
 make install                 # to ~/.local; PREFIX=/usr/local to change
-make test                    # and: make test-asan
+make test                    # also: make test-asan, make test-tor
 ```
 
 | Variable | Default | Meaning |
@@ -53,8 +67,8 @@ The dynamic linker loads the library ahead of libc, so the program's calls to
    connection, and may retry on the same descriptor. There is no direct fallback.
 4. **Names** are not resolved locally. `getaddrinfo()` and `gethostbyname*()` return
    a placeholder in `127.192.0.0/16`; `connect()` swaps it back for the name and the
-   proxy resolves it. This also makes `.onion` names work in principle. Placeholders
-   are loopback addresses so that one used by a path the library misses goes nowhere.
+   proxy resolves it, so `.onion` names work too, except in programs that refuse them
+   themselves, as recent versions of curl do. Placeholders are loopback addresses so that one used by a path the library misses goes nowhere.
 5. **io_uring** can connect without calling libc at all. A small seccomp filter makes
    `io_uring_setup()` fail with `ENOSYS`, so programs fall back to normal calls. Its
    prerequisite, `NO_NEW_PRIVS`, stops setuid programs from gaining privileges, which
@@ -102,16 +116,33 @@ Also worth knowing:
 
 ## Tests
 
-`make test` needs Python 3, iproute2 and unprivileged user namespaces, but no root.
-It runs inside private network and mount namespaces where the "internet" is a pair of
-documentation addresses with listeners on them. A connection that bypassed the proxy
-would really arrive there, so after every test the suite checks that nothing did. A
-control test without the library confirms that those listeners do notice.
+Every push runs all three suites on GitHub Actions
+([latest results](https://github.com/Kr1szz/toralizer/actions/workflows/test.yml)).
 
-Covered: blocking and non-blocking IPv4/IPv6, replies split into single bytes, early
-server data, signals during the handshake, threads, each SOCKS error, a dead, silent
-or malformed proxy, UDP, DNS, io_uring, and curl through the wrapper.
-`make test-asan` repeats the library tests under AddressSanitizer and UBSan.
+| Suite | What it uses | Result |
+|---|---|---|
+| `make test` | mock SOCKS5 proxy, isolated network | 25 of 25 pass |
+| `make test-asan` | the same under AddressSanitizer and UBSan | 20 pass, 5 wrapper tests skipped by design |
+| `make test-tor` | the real Tor network | 6 of 6 pass |
+
+**Real Tor.** Needs a running Tor daemon. It checks that plain curl is *not* using
+Tor, that curl and Python are when run through toralize, that git can read a
+repository, that a `.onion` page opens, and that nothing connects without a proxy.
+
+**Mock proxy.** Needs Python 3, iproute2 and unprivileged user namespaces, but no root
+or internet. The tests run in private network and mount namespaces where the
+"internet" is a pair of documentation addresses with listeners on them. A connection
+that bypassed the proxy would really arrive there, so after every test the suite
+checks that nothing did. A control test without the library confirms that those
+listeners do notice. Covered:
+
+- blocking and non-blocking IPv4 and IPv6, threads, signals during the handshake
+- replies split into single bytes, and data the server sends early
+- each SOCKS error, and a dead, silent or malformed proxy
+- UDP, DNS, TCP Fast Open and io_uring
+- curl through the wrapper
+
+Not tested: architectures other than x86-64.
 
 ## License
 
