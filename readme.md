@@ -146,4 +146,4 @@ Not tested: architectures other than x86-64.
 
 ## License
 
-MIT
+[MIT](LICENSE)
