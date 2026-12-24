@@ -39,7 +39,8 @@ class Proxy:
         self.http = False
         self.sock = socket.create_server(("127.0.0.1", 0), backlog=128)
         self.port = self.sock.getsockname()[1]
-        threading.Thread(target=self.accept, daemon=True).start()
+        self.thread = threading.Thread(target=self.accept, daemon=True)
+        self.thread.start()
 
     def accept(self):
         while True:
@@ -48,6 +49,15 @@ class Proxy:
             except OSError:
                 return
             threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def close(self):
+        """Closing alone would leave the thread blocked in accept(). If the kernel
+        restarted that call, it could take over the next test's proxy, whose
+        socket reuses the descriptor number, and answer with this one's settings."""
+        if self.sock.fileno() >= 0:
+            self.sock.shutdown(socket.SHUT_RDWR)
+            self.thread.join()
+            self.sock.close()
 
     def send(self, conn, data):
         if not self.dribble:
@@ -158,7 +168,7 @@ class Case(unittest.TestCase):
         self.expect_leak = False
 
     def tearDown(self):
-        self.proxy.sock.close()
+        self.proxy.close()
         self.assertEqual(self.proxy.errors, [])
         hits = canary.drain()  # after every single test
         if self.expect_leak:
@@ -305,8 +315,7 @@ for family, addr in ((AF_INET, V4), (AF_INET6, V6)):
 """)
 
     def test_proxy_down(self):
-        self.proxy.sock.shutdown(socket.SHUT_RDWR)
-        self.proxy.sock.close()
+        self.proxy.close()
         self.client("""
 for family, addr in ((AF_INET, V4), (AF_INET6, V6)):
     for block in (True, False):
