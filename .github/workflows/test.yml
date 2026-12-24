@@ -1,0 +1,39 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mock-proxy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      # Ubuntu restricts the unprivileged namespaces that the tests run in.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: make test
+      - run: make test-asan
+
+  real-tor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start Tor
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq tor
+          sudo systemctl restart tor@default
+          for i in $(seq 120); do
+            if sudo journalctl -u tor@default --no-pager | grep -q 'Bootstrapped 100%'; then
+              echo "Tor is ready"; exit 0
+            fi
+            sleep 1
+          done
+          sudo journalctl -u tor@default --no-pager | grep Bootstrapped | tail -3
+          exit 1
+      - run: make test-tor

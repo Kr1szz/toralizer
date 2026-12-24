@@ -1,0 +1,53 @@
+#!/bin/sh
+# Run a command with its TCP connections sent through a SOCKS5 proxy (Tor).
+set -eu
+
+usage() {
+    cat <<'EOF'
+Usage: toralize COMMAND [ARGS...]
+
+Environment:
+  TORALIZE_HOST     proxy IPv4 address        (default 127.0.0.1)
+  TORALIZE_PORT     proxy port                (default 9050)
+  TORALIZE_TIMEOUT  seconds per connection    (default 60)
+  TORALIZE_VERBOSE  1 to log each connection to stderr
+EOF
+}
+
+die() {
+    echo "toralize: $*" >&2
+    exit 127
+}
+
+case "${1-}" in
+    -h|--help) usage; exit 0 ;;
+    '')        usage >&2; exit 2 ;;
+    -*)        die "unknown option $1" ;;
+esac
+
+here=$(dirname "$(readlink -f "$0")")
+for lib in "$here/../build/libtoralize.so" "$here/../lib/toralize/libtoralize.so"; do
+    [ -f "$lib" ] && break
+done
+[ -f "$lib" ] || die "libtoralize.so not found; run make first"
+lib=$(readlink -f "$lib")
+target=$(command -v -- "$1") || die "$1: command not found"
+
+# The dynamic linker only warns when it cannot preload a library, and a static
+# binary has no dynamic linker at all. Either way the program would run without
+# protection, so ask first whether the library really gets loaded.
+check() {
+    LD_PRELOAD="$lib" ldd "$1" 2>/dev/null | grep -qF "$lib" ||
+        die "$1: cannot load $lib into it (static, other architecture, or a space or colon in the path?)"
+}
+check /bin/sh
+[ "$(head -c 4 "$target" 2>/dev/null | tail -c 3)" != ELF ] || check "$target"
+
+# Go's runtime makes system calls itself, even in dynamically linked programs.
+! grep -qa 'Go buildinf:' "$target" 2>/dev/null ||
+    die "$1: Go programs bypass libc and cannot be protected"
+
+# Start through a second shell. It loads the library, which sets NO_NEW_PRIVS,
+# so that even a setuid COMMAND cannot shed LD_PRELOAD.
+export LD_PRELOAD="$lib${LD_PRELOAD:+:$LD_PRELOAD}"
+exec /bin/sh -c 'exec "$@"' sh "$@"
